@@ -16,9 +16,9 @@ python3 --version    # 3.12+
 | 屏幕 | ST7789 240×240 | 板卡 config.json |
 | 唤醒词 | 毛球（拼音 `mao qiu`，阈值 20） | sdkconfig |
 | 界面 | 沉浸式 + otto-gif 表情 | sdkconfig |
-| OTA 地址 | `http://192.168.31.147:8002/xiaozhi/ota/` | sdkconfig |
-| 语音服务 WS | `ws://192.168.31.147:8000/xiaozhi/v1/` | **服务端数据库**，不在固件里 |
-| 电脑 IP | 192.168.31.147（路由器换网会变） | 路由器/系统设置 |
+| OTA 地址 | `http://<你的电脑IP>:8002/xiaozhi/ota/` | sdkconfig（本地私有，不要提交） |
+| 语音服务 WS | `ws://<你的电脑IP>:8000/xiaozhi/v1/` | **服务端数据库**，不在固件里 |
+| 电脑 IP | 局域网地址（如 `192.168.x.x`，换网会变） | 路由器/系统设置，不要写进仓库 |
 | 串口 | `/dev/cu.usbserial-110`（每次插拔可能变） | `ls /dev/cu.*` 确认 |
 
 ## 2. 三条铁律（踩过的坑）
