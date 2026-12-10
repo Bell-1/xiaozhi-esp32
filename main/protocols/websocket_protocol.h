@@ -19,12 +19,15 @@ public:
     bool SendAudio(std::unique_ptr<AudioStreamPacket> packet) override;
     bool OpenAudioChannel() override;
     void CloseAudioChannel(bool send_goodbye = true) override;
+    void PauseAudioChannel() override;
     bool IsAudioChannelOpened() const override;
 
 private:
     EventGroupHandle_t event_group_handle_;
     std::shared_ptr<WebSocket> websocket_;
     int version_ = 1;
+    // 本轮对话是否处于打开状态（底层 WebSocket 在休眠时保持连接）
+    bool audio_channel_open_ = false;
 
     void ParseServerHello(const cJSON* root);
     bool SendText(const std::string& text) override;

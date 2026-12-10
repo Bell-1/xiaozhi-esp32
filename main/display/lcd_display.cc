@@ -545,8 +545,14 @@ void LcdDisplay::SetupUI() {
     lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
 
     emoji_image_ = lv_img_create(screen);
+#if CONFIG_LCD_IMMERSIVE_UI
+    // Immersive art is a full-screen 240x240 frame: centre it so it covers the
+    // whole panel instead of leaving a differently coloured strip at the bottom.
+    lv_obj_align(emoji_image_, LV_ALIGN_CENTER, 0, 0);
+#else
     lv_obj_align(emoji_image_, LV_ALIGN_TOP_MID, 0,
                  text_font->line_height + lvgl_theme->spacing(8));
+#endif
     lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
 
     // Display AI logo while booting
@@ -562,6 +568,26 @@ void LcdDisplay::SetupUI() {
 #define MAX_MESSAGES 20
 #endif
 void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+#if CONFIG_LCD_IMMERSIVE_UI
+    // Immersive mode: conversation subtitles stay hidden, but system messages
+    // (wifi-config hints, alerts, errors) are shown in the notification area
+    // because the status bar/bottom bar are hidden.
+    if (role == nullptr || strcmp(role, "system") != 0) {
+        return;
+    }
+    DisplayLockGuard immersive_lock(this);
+    if (notification_label_ == nullptr) {
+        return;
+    }
+    esp_timer_stop(notification_timer_);
+    if (content == nullptr || content[0] == '\0') {
+        lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_label_set_text(notification_label_, content);
+    lv_obj_remove_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+    return;
+#endif
     if (!setup_ui_called_) {
         ESP_LOGW(TAG, "SetChatMessage('%s', '%s') called before SetupUI() - message will be lost!",
                  role, content);
@@ -1096,6 +1122,13 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(low_battery_label_, lv_color_white(), 0);
     lv_obj_center(low_battery_label_);
     lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
+
+#if CONFIG_LCD_IMMERSIVE_UI
+    // Immersive mode: hide the status icons and the subtitle bar. Notifications
+    // still appear through notification_label_, which lives in status_bar_.
+    lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
+#endif
 }
 
 void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
@@ -1135,6 +1168,26 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
 }
 
 void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+#if CONFIG_LCD_IMMERSIVE_UI
+    // Immersive mode: conversation subtitles stay hidden, but system messages
+    // (wifi-config hints, alerts, errors) are shown in the notification area
+    // because the status bar/bottom bar are hidden.
+    if (role == nullptr || strcmp(role, "system") != 0) {
+        return;
+    }
+    DisplayLockGuard immersive_lock(this);
+    if (notification_label_ == nullptr) {
+        return;
+    }
+    esp_timer_stop(notification_timer_);
+    if (content == nullptr || content[0] == '\0') {
+        lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_label_set_text(notification_label_, content);
+    lv_obj_remove_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+    return;
+#endif
     if (!setup_ui_called_) {
         ESP_LOGW(TAG, "SetChatMessage('%s', '%s') called before SetupUI() - message will be lost!",
                  role, content);
@@ -1193,6 +1246,36 @@ void LcdDisplay::ClearChatMessages() {
     }
 }
 #endif
+
+void LcdDisplay::SetStatus(const char* status) {
+#if CONFIG_LCD_IMMERSIVE_UI
+    if (status != nullptr) {
+        ESP_LOGI(TAG, "Status: %s", status);
+    }
+    DisplayLockGuard lock(this);
+    if (status_label_ != nullptr) {
+        lv_label_set_text(status_label_, "");
+        lv_obj_add_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+#else
+    LvglDisplay::SetStatus(status);
+#endif
+}
+
+void LcdDisplay::ShowNotification(const char* notification, int duration_ms) {
+    LvglDisplay::ShowNotification(notification, duration_ms);
+#if CONFIG_LCD_IMMERSIVE_UI
+    // Keep the notification visible even though the status bar is immersive;
+    // the base class timer still hides it after duration_ms.
+    DisplayLockGuard lock(this);
+    if (status_label_ != nullptr) {
+        lv_obj_add_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (notification_label_ != nullptr) {
+        lv_obj_remove_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+#endif
+}
 
 bool LcdDisplay::SetEmotion(const char* emotion) {
     if (!setup_ui_called_) {

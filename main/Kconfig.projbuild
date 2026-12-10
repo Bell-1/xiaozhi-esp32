@@ -867,6 +867,14 @@ choice DISPLAY_LCD_TYPE
         bool "Custom LCD (自定义屏幕参数)"
 endchoice
 
+config LCD_IMMERSIVE_UI
+    bool "Immersive LCD UI (hide status bar and subtitles)"
+    default n
+    help
+        Hide status icons and chat subtitles on LCD boards so the emotion
+        animation fills the screen. Only notifications and errors are shown
+        as text.
+
 choice WK_BOARD_TYPE
     depends on BOARD_TYPE_WK_ESP32S3_DEV
     prompt "BOARD_TYPE_WK_ESP32S3_DEV"

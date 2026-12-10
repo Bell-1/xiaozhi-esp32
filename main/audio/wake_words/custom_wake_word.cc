@@ -2,6 +2,7 @@
 #include "audio_service.h"
 #include "system_info.h"
 #include "assets.h"
+#include "settings.h"
 
 #include <esp_log.h>
 #include <esp_mn_iface.h>
@@ -86,17 +87,33 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
     codec_ = codec;
     commands_.clear();
 
+    // 服务端下发的自定义唤醒词优先，且只保留这一个命令词，彻底替代原唤醒词
+    Settings wakeup_settings("wakeup", false);
+    std::string custom_command = wakeup_settings.GetString("command");
+    std::string custom_word = wakeup_settings.GetString("word");
+
     if (models_list == nullptr) {
         language_ = "cn";
         models_ = esp_srmodel_init("model");
         owns_models_ = models_ != nullptr;
 #ifdef CONFIG_CUSTOM_WAKE_WORD
         threshold_ = CONFIG_CUSTOM_WAKE_WORD_THRESHOLD / 100.0f;
-        commands_.push_back({CONFIG_CUSTOM_WAKE_WORD, CONFIG_CUSTOM_WAKE_WORD_DISPLAY, "wake"});
 #endif
     } else {
         models_ = models_list;
+        // 先读取 assets 里的语种、时长、阈值，自定义唤醒词只覆盖命令词本身
         ParseWakenetModelConfig();
+    }
+
+    if (!custom_command.empty()) {
+        commands_.clear();
+        commands_.push_back({custom_command, custom_word.empty() ? custom_command : custom_word, "wake"});
+        ESP_LOGI(TAG, "Using custom wake word from server: %s (%s)", custom_word.c_str(),
+                 custom_command.c_str());
+    } else if (commands_.empty()) {
+#ifdef CONFIG_CUSTOM_WAKE_WORD
+        commands_.push_back({CONFIG_CUSTOM_WAKE_WORD, CONFIG_CUSTOM_WAKE_WORD_DISPLAY, "wake"});
+#endif
     }
 
     if (models_ == nullptr || models_->num == -1) {
@@ -121,8 +138,24 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
     multinet_->set_det_threshold(multinet_model_data_, threshold_);
     input_buffer_.reserve(multinet_->get_samp_chunksize(multinet_model_data_));
     esp_mn_commands_clear();
+    bool command_added = false;
     for (int i = 0; i < commands_.size(); i++) {
-        esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        esp_err_t err = esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to add command '%s' (id=%d): %s", commands_[i].command.c_str(),
+                     i + 1, esp_err_to_name(err));
+        } else {
+            command_added = true;
+        }
+    }
+    if (!command_added) {
+        // 自定义命令词不被模型接受时回退到固件默认词，避免设备完全无法唤醒
+        ESP_LOGW(TAG, "No valid command word, falling back to firmware default");
+#ifdef CONFIG_CUSTOM_WAKE_WORD
+        esp_mn_commands_add(1, CONFIG_CUSTOM_WAKE_WORD);
+        commands_.clear();
+        commands_.push_back({CONFIG_CUSTOM_WAKE_WORD, CONFIG_CUSTOM_WAKE_WORD_DISPLAY, "wake"});
+#endif
     }
     esp_mn_commands_update();
     

@@ -47,6 +47,8 @@ protected:
 public:
     ~LcdDisplay();
     virtual bool SetEmotion(const char* emotion) override;
+    virtual void SetStatus(const char* status) override;
+    virtual void ShowNotification(const char* notification, int duration_ms = 3000) override;
     virtual void SetChatMessage(const char* role, const char* content) override;
     virtual void RemoveChatMessage(const char* role, const char* content) override;
     virtual void ClearChatMessages() override;

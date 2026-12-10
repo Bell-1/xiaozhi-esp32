@@ -21,6 +21,18 @@ void Protocol::AddClientCapabilities(cJSON* root, bool include_text_font) {
 #endif
     cJSON_AddBoolToObject(features, "glyph_push", capability.glyph_push);
 
+    // Advertise the expressions this device can actually render so the server can
+    // constrain the LLM instead of guessing the standard emotion set.
+    const auto& emotions = Assets::GetInstance().emoji_names();
+    if (!emotions.empty()) {
+        auto emotions_json = cJSON_AddArrayToObject(features, "emotions");
+        if (emotions_json != nullptr) {
+            for (const auto& name : emotions) {
+                cJSON_AddItemToArray(emotions_json, cJSON_CreateString(name.c_str()));
+            }
+        }
+    }
+
     if (!include_text_font || !capability.glyph_push) {
         return;
     }

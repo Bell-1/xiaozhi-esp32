@@ -10,6 +10,7 @@
 #include <model_path.h>
 #include <map>
 #include <string>
+#include <vector>
 
 #if HAVE_LVGL
 #include <spi_flash_mmap.h>
@@ -44,6 +45,9 @@ public:
     inline bool partition_valid() const { return partition_valid_; }
     inline std::string default_assets_url() const { return default_assets_url_; }
     inline TextFontCapability text_font_capability() const { return text_font_capability_; }
+    // Names of the emotions actually loaded from the assets pack, so the server can
+    // restrict itself to the expressions this device can render.
+    inline const std::vector<std::string>& emoji_names() const { return emoji_names_; }
 
 private:
     Assets();
@@ -100,6 +104,7 @@ protected:
     bool partition_valid_ = false;
     std::string default_assets_url_;
     TextFontCapability text_font_capability_;
+    std::vector<std::string> emoji_names_;
     srmodel_list_t* models_list_ = nullptr;
 };
 

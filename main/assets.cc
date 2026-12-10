@@ -338,6 +338,7 @@ bool Assets::LvglStrategy::Apply(Assets* assets, bool refresh_display_theme) {
     cJSON* emoji_collection = cJSON_GetObjectItem(root.get(), "emoji_collection");
     if (cJSON_IsArray(emoji_collection)) {
         auto custom_emoji_collection = std::make_shared<EmojiCollection>();
+        assets->emoji_names_.clear();
         int emoji_count = cJSON_GetArraySize(emoji_collection);
         for (int i = 0; i < emoji_count; i++) {
             cJSON* emoji = cJSON_GetArrayItem(emoji_collection, i);
@@ -353,6 +354,7 @@ bool Assets::LvglStrategy::Apply(Assets* assets, bool refresh_display_theme) {
                     }
                     custom_emoji_collection->AddEmoji(name->valuestring,
                                                       new LvglRawImage(ptr, size));
+                    assets->emoji_names_.push_back(name->valuestring);
                 }
             }
         }

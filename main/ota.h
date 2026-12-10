@@ -34,6 +34,8 @@ public:
     bool HasServerTime() { return has_server_time_; }
     bool StartUpgrade(std::function<void(int progress, size_t speed)> callback);
     static bool Upgrade(const std::string& firmware_url, std::function<void(int progress, size_t speed)> callback);
+    // 向管理后台回报固件下载/安装进度（status: downloading/success/failed）
+    static void ReportUpgradeProgress(int progress, const std::string& status, const std::string& error = "");
     void MarkCurrentVersionValid();
 
     const std::string& GetFirmwareVersion() const { return firmware_version_; }

@@ -62,6 +62,8 @@ public:
     virtual bool Start() = 0;
     virtual bool OpenAudioChannel() = 0;
     virtual void CloseAudioChannel(bool send_goodbye = true) = 0;
+    // 结束本轮对话但保留底层连接（休眠/待机时保持在线），默认等同于关闭通道
+    virtual void PauseAudioChannel() { CloseAudioChannel(false); }
     virtual bool IsAudioChannelOpened() const = 0;
     virtual bool SendAudio(std::unique_ptr<AudioStreamPacket> packet) = 0;
     // Called in the existing application/network-send context, never a timer callback.

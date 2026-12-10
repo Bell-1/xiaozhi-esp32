@@ -58,6 +58,10 @@ Application::~Application() {
         esp_timer_stop(startup_wake_word_hint_timer_);
         esp_timer_delete(startup_wake_word_hint_timer_);
     }
+    if (idle_timer_handle_ != nullptr) {
+        esp_timer_stop(idle_timer_handle_);
+        esp_timer_delete(idle_timer_handle_);
+    }
     vEventGroupDelete(event_group_);
 }
 
@@ -202,7 +206,7 @@ void Application::Run() {
         MAIN_EVENT_NETWORK_CONNECTED | MAIN_EVENT_NETWORK_DISCONNECTED | MAIN_EVENT_TOGGLE_CHAT |
         MAIN_EVENT_START_LISTENING | MAIN_EVENT_STOP_LISTENING | MAIN_EVENT_ACTIVATION_DONE |
         MAIN_EVENT_STATE_CHANGED | MAIN_EVENT_PLAYBACK_DRAINED | MAIN_EVENT_STARTUP_HINT_TIMEOUT |
-        MAIN_EVENT_PROTOCOL_PENDING;
+        MAIN_EVENT_PROTOCOL_PENDING | MAIN_EVENT_IDLE_TICK;
 
     while (true) {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
@@ -255,6 +259,36 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_STOP_LISTENING) {
             HandleStopListeningEvent();
+        }
+
+        if (bits & MAIN_EVENT_IDLE_TICK) {
+            if (GetDeviceState() != kDeviceStateListening) {
+                // The watchdog only runs while waiting for the user to speak.
+                StopIdleTimer();
+            } else if (protocol_ != nullptr) {
+                // Short noise blips must not keep the device awake; only
+                // sustained voice (2+ consecutive 1s ticks) counts as activity.
+                if (audio_service_.IsVoiceDetected()) {
+                    if (++idle_voice_ticks_ >= 2) {
+                        last_idle_activity_us_ = esp_timer_get_time();
+                    }
+                } else {
+                    idle_voice_ticks_ = 0;
+                }
+                int64_t silent_us = esp_timer_get_time() - last_idle_activity_us_;
+                if (silent_us >= 30LL * 1000 * 1000) {
+                    ESP_LOGI(TAG, "Listening idle timeout (%ds), closing audio channel",
+                             (int)(silent_us / 1000000));
+                    protocol_->PauseAudioChannel();
+                    StopIdleTimer();
+                    // PauseAudioChannel() only reports closure when a channel is
+                    // actually open. If it was already closed, force idle here or the
+                    // device would stay in listening forever with the watchdog off.
+                    if (GetDeviceState() == kDeviceStateListening) {
+                        SetDeviceState(kDeviceStateIdle);
+                    }
+                }
+            }
         }
 
         if ((bits & MAIN_EVENT_PROTOCOL_PENDING) && protocol_) {
@@ -622,6 +656,11 @@ void Application::InitializeProtocol() {
             ESP_LOGW(TAG, "Incoming JSON message has no type");
             return;
         }
+        if (strcmp(type->valuestring, "stt") == 0 || strcmp(type->valuestring, "llm") == 0 ||
+            strcmp(type->valuestring, "tts") == 0 || strcmp(type->valuestring, "listen") == 0) {
+            // Real conversation traffic counts as activity for the idle watchdog.
+            MarkIdleActivity();
+        }
         if (strcmp(type->valuestring, "notify") == 0) {
             auto audio_url = cJSON_GetObjectItem(root, "audio_url");
             if (!cJSON_IsString(audio_url) || audio_url->valuestring[0] == '\0') {
@@ -853,7 +892,7 @@ void Application::HandleToggleChatEvent() {
     } else if (state == kDeviceStateSpeaking) {
         AbortSpeaking(kAbortReasonNone);
     } else if (state == kDeviceStateListening) {
-        protocol_->CloseAudioChannel();
+        protocol_->PauseAudioChannel();
     }
 }
 
@@ -1030,6 +1069,42 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
 #endif
 }
 
+void Application::ResetIdleTimer() {
+    if (idle_timer_handle_ == nullptr) {
+        esp_timer_create_args_t idle_timer_args = {
+            .callback =
+                [](void* arg) {
+                    auto app = static_cast<Application*>(arg);
+                    xEventGroupSetBits(app->event_group_, MAIN_EVENT_IDLE_TICK);
+                },
+            .arg = this,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "idle_timeout",
+            .skip_unhandled_events = true,
+        };
+        ESP_ERROR_CHECK(esp_timer_create(&idle_timer_args, &idle_timer_handle_));
+    }
+    // Periodic 1s watchdog; the main task decides whether the deadline passed.
+    // A periodic tick avoids the "one-shot fired in a non-listening state and
+    // was never re-armed" case that left the device listening forever.
+    esp_timer_stop(idle_timer_handle_);
+    idle_voice_ticks_ = 0;
+    last_idle_activity_us_ = esp_timer_get_time();
+    esp_timer_start_periodic(idle_timer_handle_, 1000 * 1000);
+}
+
+void Application::MarkIdleActivity() {
+    last_idle_activity_us_ = esp_timer_get_time();
+    idle_voice_ticks_ = 0;
+}
+
+void Application::StopIdleTimer() {
+    if (idle_timer_handle_ != nullptr) {
+        esp_timer_stop(idle_timer_handle_);
+    }
+    idle_voice_ticks_ = 0;
+}
+
 void Application::HandleStateChangedEvent() {
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
@@ -1051,20 +1126,24 @@ void Application::HandleStateChangedEvent() {
             if (last_error_message_.empty()) {
                 display->SetStatus(Lang::Strings::STANDBY);
                 display->ClearChatMessages();  // Clear messages first
-                display->SetEmotion(
-                    "neutral");  // Then set emotion (wechat mode checks child count)
+                // Idle/standby always shows the sleeping expression, no matter
+                // which state (listening, speaking, notifying, ...) led here.
+                display->SetEmotion("sleepy");
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
+            StopIdleTimer();
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
-            display->SetEmotion("neutral");
+            display->SetEmotion("thinking");
             display->SetChatMessage("system", "");
+            StopIdleTimer();
             break;
         case kDeviceStateListening:
             display->SetStatus(Lang::Strings::LISTENING);
-            display->SetEmotion("neutral");
+            display->SetEmotion("listening");
+            ResetIdleTimer();
 
             // Make sure the audio processor is running
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
@@ -1083,6 +1162,8 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateSpeaking:
             display->SetStatus(Lang::Strings::SPEAKING);
+            display->SetEmotion("speaking");
+            StopIdleTimer();
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
@@ -1093,6 +1174,8 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
+            display->SetEmotion("speaking");
+            StopIdleTimer();
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
             break;
@@ -1342,18 +1425,26 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
     audio_service_.Stop();
     vTaskDelay(pdMS_TO_TICKS(1000));
 
-    bool upgrade_success = Ota::Upgrade(upgrade_url, [this, display](int progress, size_t speed) {
+    int last_reported_progress = -1;
+    bool upgrade_success = Ota::Upgrade(upgrade_url, [this, display, &last_reported_progress](int progress, size_t speed) {
         char buffer[32];
         snprintf(buffer, sizeof(buffer), "%d%% %uKB/s", progress, speed / 1024);
         Schedule([display, message = std::string(buffer)]() {
             display->SetChatMessage("system", message.c_str());
         });
+        // 每 5% 向管理后台回报一次真实进度
+        if (progress >= last_reported_progress + 5 || progress == 100) {
+            last_reported_progress = progress;
+            Ota::ReportUpgradeProgress(progress, "downloading");
+        }
     });
 
     if (!upgrade_success) {
         // Upgrade failed, restart audio service and continue running
         ESP_LOGE(TAG,
                  "Firmware upgrade failed, restarting audio service and continuing operation...");
+        Ota::ReportUpgradeProgress(last_reported_progress < 0 ? 0 : last_reported_progress,
+                                   "failed", "固件下载或校验失败");
         audio_service_.Start();                              // Restart audio service
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);  // Restore power save level
         Alert(Lang::Strings::ERROR, Lang::Strings::UPGRADE_FAILED, "cancel",
@@ -1362,6 +1453,7 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
         return false;
     } else {
         // Upgrade success, reboot immediately
+        Ota::ReportUpgradeProgress(100, "success", "");
         ESP_LOGI(TAG, "Firmware upgrade successful, rebooting...");
         display->SetChatMessage("system", "Upgrade successful, rebooting...");
         vTaskDelay(pdMS_TO_TICKS(1000));  // Brief pause to show message
@@ -1397,7 +1489,7 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
     } else if (state == kDeviceStateListening) {
         Schedule([this]() {
             if (protocol_) {
-                protocol_->CloseAudioChannel();
+                protocol_->PauseAudioChannel();
             }
         });
     }

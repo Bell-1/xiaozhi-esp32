@@ -68,15 +68,47 @@ bool WebsocketProtocol::SendText(const std::string& text) {
 }
 
 bool WebsocketProtocol::IsAudioChannelOpened() const {
-    return websocket_ != nullptr && websocket_->IsConnected() && !error_occurred_ && !IsTimeout();
+    return audio_channel_open_ && websocket_ != nullptr && websocket_->IsConnected() &&
+           !error_occurred_ && !IsTimeout();
 }
 
 void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
     (void)send_goodbye;  // Websocket doesn't need to send goodbye message
+    audio_channel_open_ = false;
     websocket_.reset();
 }
 
+void WebsocketProtocol::PauseAudioChannel() {
+    // 只结束本轮对话，保留 WebSocket 长连接：休眠/待机时设备仍保持在线，
+    // 再次唤醒时直接复用该连接，避免重新建连导致短暂离线。
+    if (!audio_channel_open_) {
+        return;
+    }
+    if (websocket_ != nullptr && websocket_->IsConnected()) {
+        SendStopListening();
+    }
+    audio_channel_open_ = false;
+    // 与断开连接时保持一致，通知上层回到空闲状态
+    if (on_audio_channel_closed_ != nullptr) {
+        on_audio_channel_closed_();
+    }
+}
+
 bool WebsocketProtocol::OpenAudioChannel() {
+    // 复用休眠期间保留的长连接
+    if (websocket_ != nullptr && websocket_->IsConnected()) {
+        error_occurred_ = false;
+        last_incoming_time_ = std::chrono::steady_clock::now();
+        audio_channel_open_ = true;
+        if (on_audio_channel_opened_ != nullptr) {
+            on_audio_channel_opened_();
+        }
+        return true;
+    }
+
+    // 清理可能残留的断开连接
+    websocket_.reset();
+
     Settings settings("websocket", false);
     std::string url = settings.GetString("url");
     std::string token = settings.GetString("token");
@@ -171,6 +203,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
 
     websocket_->OnDisconnected([this]() {
         ESP_LOGI(TAG, "Websocket disconnected");
+        audio_channel_open_ = false;
         if (on_audio_channel_closed_ != nullptr) {
             on_audio_channel_closed_();
         }
@@ -200,6 +233,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
         return false;
     }
 
+    audio_channel_open_ = true;
     if (on_audio_channel_opened_ != nullptr) {
         on_audio_channel_opened_();
     }

@@ -11,6 +11,7 @@
 #include <deque>
 #include <memory>
 #include <functional>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -38,6 +39,7 @@
 #define MAIN_EVENT_PLAYBACK_DRAINED     (1 << 13)
 #define MAIN_EVENT_STARTUP_HINT_TIMEOUT (1 << 14)
 #define MAIN_EVENT_PROTOCOL_PENDING (1 << 15)
+#define MAIN_EVENT_IDLE_TICK    (1 << 16)
 
 enum AecMode {
     kAecOff,
@@ -138,6 +140,9 @@ private:
     EventGroupHandle_t event_group_ = nullptr;
     esp_timer_handle_t clock_timer_handle_ = nullptr;
     esp_timer_handle_t startup_wake_word_hint_timer_ = nullptr;
+    esp_timer_handle_t idle_timer_handle_ = nullptr;
+    std::atomic<int64_t> last_idle_activity_us_{0};
+    std::atomic<int> idle_voice_ticks_{0};
     DeviceStateMachine state_machine_;
     ListeningMode listening_mode_ = kListeningModeAutoStop;
     AecMode aec_mode_ = kAecOff;
@@ -163,6 +168,11 @@ private:
 
     // Event handlers
     void HandleStateChangedEvent();
+    // Inactivity watchdog: while listening, return to idle after 30s without speech.
+    void ResetIdleTimer();
+    void StopIdleTimer();
+    // Record real conversation activity (server messages, stable voice input).
+    void MarkIdleActivity();
     void HandleToggleChatEvent();
     void HandleStartListeningEvent();
     void HandleStopListeningEvent();

@@ -252,8 +252,31 @@ NetworkResult<> Ota::CheckVersion() {
         ESP_LOGI(TAG, "No websocket section found!");
     }
 
-    has_server_time_ = false;
-    cJSON *server_time = cJSON_GetObjectItem(root, "server_time");
+    // 家长自定义唤醒词：保存到 NVS，唤醒词在下次开机初始化音频引擎时读取
+    cJSON *wakeup = cJSON_GetObjectItem(root, "wakeup");
+    if (cJSON_IsObject(wakeup)) {
+        Settings wakeup_settings("wakeup", true);
+        cJSON *word = cJSON_GetObjectItem(wakeup, "word");
+        cJSON *command = cJSON_GetObjectItem(wakeup, "command");
+        const char *new_word = cJSON_IsString(word) ? word->valuestring : "";
+        const char *new_command = cJSON_IsString(command) ? command->valuestring : "";
+        if (new_command[0] == '\0') {
+            if (!wakeup_settings.GetString("command").empty()) {
+                wakeup_settings.EraseKey("command");
+                wakeup_settings.EraseKey("word");
+                ESP_LOGI(TAG, "Custom wake word cleared, firmware default will apply after reboot");
+            }
+        } else if (wakeup_settings.GetString("command") != new_command) {
+            wakeup_settings.SetString("command", new_command);
+            wakeup_settings.SetString("word", new_word);
+            ESP_LOGI(TAG, "Custom wake word saved: %s (%s), effective after reboot", new_word,
+                     new_command);
+        } else if (wakeup_settings.GetString("word") != new_word) {
+            wakeup_settings.SetString("word", new_word);
+        }
+    }
+
+    has_server_time_ = false;    cJSON *server_time = cJSON_GetObjectItem(root, "server_time");
     if (cJSON_IsObject(server_time)) {
         cJSON *timestamp = cJSON_GetObjectItem(server_time, "timestamp");
         cJSON *timezone_offset = cJSON_GetObjectItem(server_time, "timezone_offset");
@@ -328,6 +351,49 @@ void Ota::MarkCurrentVersionValid() {
     if (state == ESP_OTA_IMG_PENDING_VERIFY) {
         ESP_LOGI(TAG, "Marking firmware as valid");
         esp_ota_mark_app_valid_cancel_rollback();
+    }
+}
+
+void Ota::ReportUpgradeProgress(int progress, const std::string& status, const std::string& error) {
+    Settings settings("wifi", false);
+    std::string url = settings.GetString("ota_url");
+    if (!IsValidUrl(url)) {
+        url = CONFIG_OTA_URL;
+    }
+    auto pos = url.rfind("ota/");
+    if (pos == std::string::npos) {
+        return;
+    }
+    std::string progress_url = url.substr(0, pos) + "ota/progress";
+
+    auto network = Board::GetInstance().GetNetwork();
+    auto http = network->CreateHttp(0);
+    if (http == nullptr) {
+        return;
+    }
+    http->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
+    http->SetHeader("Content-Type", "application/json");
+
+    std::string body = "{\"progress\":" + std::to_string(progress) + ",\"status\":\"" + status + "\"";
+    if (!error.empty()) {
+        std::string escaped;
+        for (char c : error) {
+            if (c == '"' || c == '\\') {
+                escaped += '\\';
+            }
+            escaped += c;
+        }
+        body += ",\"error\":\"" + escaped + "\"";
+    }
+    body += "}";
+    http->SetContent(std::move(body));
+
+    if (auto opened = http->Open("POST", progress_url); opened) {
+        http->ReadAll();
+        http->Close();
+        ESP_LOGI(TAG, "Reported upgrade progress %d%% status=%s", progress, status.c_str());
+    } else {
+        ESP_LOGW(TAG, "Failed to report upgrade progress: %s", opened.error().ToString().c_str());
     }
 }
 
