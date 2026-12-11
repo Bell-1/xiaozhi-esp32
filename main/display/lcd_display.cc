@@ -80,6 +80,11 @@ LcdDisplay::LcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_
     // Load theme from settings
     Settings settings("display", false);
     std::string theme_name = settings.GetString("theme", "light");
+#ifdef CONFIG_LCD_IMMERSIVE_UI
+    // The immersive UI is a full-screen black canvas; the light theme's white
+    // background shows up around boot text and before the emoji is loaded.
+    theme_name = "dark";
+#endif
     current_theme_ = LvglThemeManager::GetInstance().GetTheme(theme_name);
 
     // Create a timer to hide the preview image
@@ -101,8 +106,8 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
                              int width, int height, int offset_x, int offset_y, bool mirror_x,
                              bool mirror_y, bool swap_xy)
     : LcdDisplay(panel_io, panel, width, height) {
-    // draw white
-    std::vector<uint16_t> buffer(width_, 0xFFFF);
+    // draw black
+    std::vector<uint16_t> buffer(width_, 0x0000);
     for (int y = 0; y < height_; y++) {
         esp_lcd_panel_draw_bitmap(panel_, 0, y, width_, y + 1, buffer.data());
     }
@@ -210,6 +215,16 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
     if (offset_x != 0 || offset_y != 0) {
         lv_display_set_offset(display_, offset_x, offset_y);
     }
+
+    // The default LVGL screen is white and would flash until SetupUI() runs.
+    if (lvgl_port_lock(0)) {
+        lv_obj_t* screen = lv_screen_active();
+        if (screen != nullptr) {
+            lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+            lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+        }
+        lvgl_port_unlock();
+    }
 }
 
 // RGB LCD implementation
@@ -217,8 +232,8 @@ RgbLcdDisplay::RgbLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
                              int width, int height, int offset_x, int offset_y, bool mirror_x,
                              bool mirror_y, bool swap_xy)
     : LcdDisplay(panel_io, panel, width, height) {
-    // draw white
-    std::vector<uint16_t> buffer(width_, 0xFFFF);
+    // draw black
+    std::vector<uint16_t> buffer(width_, 0x0000);
     for (int y = 0; y < height_; y++) {
         esp_lcd_panel_draw_bitmap(panel_, 0, y, width_, y + 1, buffer.data());
     }
@@ -318,6 +333,15 @@ MipiLcdDisplay::MipiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel
 
     if (offset_x != 0 || offset_y != 0) {
         lv_display_set_offset(display_, offset_x, offset_y);
+    }
+
+    if (lvgl_port_lock(0)) {
+        lv_obj_t* screen = lv_screen_active();
+        if (screen != nullptr) {
+            lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+            lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+        }
+        lvgl_port_unlock();
     }
 }
 
@@ -968,6 +992,11 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_font(emoji_label_, large_icon_font, 0);
     lv_obj_set_style_text_color(emoji_label_, lvgl_theme->text_color(), 0);
     lv_label_set_text(emoji_label_, MATERIAL_SYMBOLS_ROBOT_2);
+#if CONFIG_LCD_IMMERSIVE_UI
+    // Immersive mode boots straight into the emoji: the generic robot glyph
+    // would otherwise flash for the short time before assets are applied.
+    lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+#endif
 
     emoji_image_ = lv_img_create(emoji_box_);
     lv_obj_center(emoji_image_);

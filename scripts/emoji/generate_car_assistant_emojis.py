@@ -40,8 +40,8 @@ from generate_cartoon_emojis import (
 )
 
 # Smoother, higher-frame-rate animations than the cartoon set.
-FRAMES = 40
-FRAME_MS = 40
+FRAMES = 48
+FRAME_MS = 33
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_DIR = ROOT / "main" / "emoji" / "car"
@@ -98,12 +98,59 @@ def base_bg(bg=BLACK):
 
 
 def blink(t: float) -> float:
-    """One smooth blink per loop: 1 = open, ~0.06 = closed."""
-    if 0.44 <= t <= 0.56:
-        u = (t - 0.44) / 0.12
-        v = abs(2.0 * u - 1.0)
-        return 0.06 + 0.94 * smooth(v)
+    """One blink per loop with a small anticipation widen before it closes."""
+    start, dur = 0.44, 0.14
+    if start - 0.05 <= t < start:
+        u = (t - (start - 0.05)) / 0.05
+        return 1.0 + 0.07 * math.sin(math.pi * u)
+    if start <= t <= start + dur:
+        u = (t - start) / dur
+        if u < 0.45:
+            return 1.0 - 0.94 * smooth(u / 0.45)
+        if u < 0.62:
+            return 0.06
+        return 0.06 + 0.94 * smooth((u - 0.62) / 0.38)
     return 1.0
+
+
+def face_motion(spec: dict, t: float):
+    """Secondary motion: bounce, squash/stretch, sway, tremble, breathing."""
+    dx = dy = 0.0
+    sy = 1.0
+
+    bounce = spec.get("bounce", 0.0)
+    if bounce:
+        b = abs(math.sin(2 * math.pi * t))
+        dy -= bounce * b
+        # Stretch while airborne, squash on the contact frame.
+        sy = 1.0 + 0.07 * b - 0.03 * (1.0 - b)
+
+    tremble = spec.get("tremble", 0.0)
+    if tremble:
+        dx += tremble * math.sin(2 * math.pi * 13 * t)
+
+    sway = spec.get("sway", 0.0)
+    if sway:
+        dx += sway * math.sin(2 * math.pi * t)
+
+    breathe = spec.get("breathe", 0.0)
+    if breathe:
+        sy *= 1.0 + breathe * math.sin(2 * math.pi * t)
+
+    gaze_x = spec.get("gaze_x", 0.0)
+    if gaze_x:
+        dx += gaze_x * math.sin(2 * math.pi * t + 0.7)
+
+    gaze_y = spec.get("gaze_y", 0.0)
+    if gaze_y:
+        dy += gaze_y * math.sin(4 * math.pi * t)
+
+    return dx, dy, sy
+
+
+def add_bloom(img: Image.Image, strength: float, color=(190, 210, 255)) -> Image.Image:
+    return img
+
 
 
 # ---------------------------------------------------------------- eyes
@@ -379,60 +426,83 @@ def prop_sparkle(d, t):
 
 # ---------------------------------------------------------------- expressions
 EXPRESSIONS = {
-    "neutral": dict(eyes="open", mouth="none"),
-    "happy": dict(eyes="happy", mouth="smile", sparkle=True),
-    "laughing": dict(eyes="happy", mouth="open"),
-    "funny": dict(eyes="wink", mouth="tongue"),
-    "sad": dict(eyes="half", mouth="frown", tears=True),
-    "angry": dict(eyes="angry", mouth="frown", anger=True),
-    "crying": dict(eyes="closed", mouth="frown", tears=True, big_tears=True),
-    "loving": dict(eyes="heart", mouth="smile", hearts=True),
-    "embarrassed": dict(eyes="happy", mouth="small", blush=True),
-    "surprised": dict(eyes="wide", mouth="o"),
-    "shocked": dict(eyes="wide", mouth="o", shake=True, big_mouth=True),
-    "thinking": dict(eyes="look_up", mouth="none", dots=True),
-    "winking": dict(eyes="wink", mouth="smile", sparkle=True),
-    "cool": dict(eyes="half", mouth="smirk"),
-    "relaxed": dict(eyes="closed", mouth="smile"),
-    "delicious": dict(eyes="happy", mouth="tongue", sparkle=True),
-    "kissy": dict(eyes="happy", mouth="small", hearts=True),
-    "confident": dict(eyes="half", mouth="smirk", sparkle=True),
-    "sleepy": dict(eyes="closed", mouth="none", zzz=True),
-    "silly": dict(eyes="wink", mouth="tongue"),
-    "confused": dict(eyes="spiral", mouth="frown", dots=True),
+    "neutral": dict(eyes="open", mouth="none", breathe=0.012, gaze_x=3.0, gaze_y=1.5,
+                    tilt=0.8),
+    "happy": dict(eyes="happy", mouth="smile", sparkle=True, bounce=8.0),
+    "laughing": dict(eyes="happy", mouth="open", bounce=11.0),
+    "funny": dict(eyes="wink", mouth="tongue", bounce=4.0),
+    "sad": dict(eyes="half", mouth="frown", tears=True, sway=2.0, breathe=0.010, tilt=1.0),
+    "angry": dict(eyes="angry", mouth="frown", anger=True, tremble=2.0, bounce=2.0),
+    "crying": dict(eyes="closed", mouth="frown", tears=True, big_tears=True,
+                   tremble=1.6, sway=1.5),
+    "loving": dict(eyes="heart", mouth="smile", hearts=True, bounce=3.0, breathe=0.010),
+    "embarrassed": dict(eyes="happy", mouth="small", blush=True, sway=1.5),
+    "surprised": dict(eyes="wide", mouth="o", bounce=7.0),
+    "shocked": dict(eyes="wide", mouth="o", big_mouth=True, tremble=3.0, bounce=4.0),
+    "thinking": dict(eyes="look_up", mouth="none", dots=True,
+                     sway=2.5, gaze_x=3.0, gaze_y=2.0, tilt=1.6),
+    "winking": dict(eyes="wink", mouth="smile", sparkle=True, bounce=3.0),
+    "cool": dict(eyes="half", mouth="smirk", sway=1.2, tilt=1.0),
+    "relaxed": dict(eyes="closed", mouth="smile", breathe=0.020),
+    "delicious": dict(eyes="happy", mouth="tongue", sparkle=True, bounce=5.0),
+    "kissy": dict(eyes="happy", mouth="small", hearts=True, bounce=2.5),
+    "confident": dict(eyes="half", mouth="smirk", sparkle=True, sway=1.0),
+    "sleepy": dict(eyes="closed", mouth="none", zzz=True, breathe=0.025, gaze_y=1.0),
+    "silly": dict(eyes="wink", mouth="tongue", bounce=5.0),
+    "confused": dict(eyes="spiral", mouth="frown", dots=True, sway=2.0, tilt=1.5),
     # --- automotive ---
-    "navigating": dict(eyes="look_right", mouth="none", route=True),
-    "charging": dict(eyes="half", mouth="none", battery=True),
-    "arrived": dict(eyes="happy", mouth="smile", bg=GREEN, check=True),
-    "low_battery": dict(eyes="half", mouth="frown", low_battery=True),
-    "warning": dict(eyes="wide", mouth="o", warning=True),
+    "navigating": dict(eyes="look_right", mouth="none", route=True,
+                       sway=1.2, gaze_x=2.0, tilt=0.9),
+    "charging": dict(eyes="half", mouth="none", battery=True, breathe=0.020),
+    "arrived": dict(eyes="happy", mouth="smile", check=True, bounce=6.0),
+    "low_battery": dict(eyes="half", mouth="frown", low_battery=True,
+                        breathe=0.012, sway=1.0),
+    "warning": dict(eyes="wide", mouth="o", warning=True, tremble=1.8),
     "cancel": dict(eyes="x", mouth="none"),
-    "listening": dict(eyes="open", mouth="none", waves=True),
-    "speaking": dict(eyes="open", mouth="none", equalizer=True),
-    "wake": dict(eyes="wide", mouth="smile", ripple=True),
+    "listening": dict(eyes="open", mouth="none", waves=True, breathe=0.020,
+                      tilt=0.7),
+    "speaking": dict(eyes="open", mouth="none", equalizer=True, bounce=2.0,
+                     tilt=0.6),
+    "wake": dict(eyes="wide", mouth="smile", ripple=True, bounce=8.0),
 }
 
 
 def make_frame(spec: dict, t: float) -> Image.Image:
     bg = spec.get("bg", BLACK)
     img = base_bg(bg)
-    d = ImageDraw.Draw(img)
 
-    dx = 0.0
+    # Face (eyes + mouth) is drawn on its own layer so the whole face can
+    # bounce, tilt and squash/stretch as one unit.
+    face = Image.new("RGB", (CANVAS, CANVAS), bg)
+    fd = ImageDraw.Draw(face)
+    draw_eyes(fd, spec.get("eyes", "open"), blink(t), bg)
+    draw_mouth(fd, spec.get("mouth", "none"))
+
+    dx, dy, sy = face_motion(spec, t)
     if spec.get("shake"):
-        dx = math.sin(2 * math.pi * 8 * t) * 3.0
+        dx += 3.0 * math.sin(2 * math.pi * 8 * t)
+    if dx != 0.0 or dy != 0.0 or sy != 1.0:
+        px, py = s(120.0), s(110.0)
+        tx, ty = s(dx), s(dy)
+        coeffs = (
+            1.0,
+            0.0,
+            px - (px + tx),
+            0.0,
+            1.0 / sy,
+            py - (py + ty) / sy,
+        )
+        face = face.transform(face.size, Image.Transform.AFFINE, coeffs,
+                              resample=Image.Resampling.BILINEAR, fillcolor=bg)
 
-    # Draw eyes with an optional horizontal shake offset.
-    if dx != 0.0:
-        tmp = Image.new("RGB", (CANVAS, CANVAS), bg)
-        td = ImageDraw.Draw(tmp)
-        draw_eyes(td, spec.get("eyes", "open"), blink(t), bg)
-        img.paste(tmp, (s(dx), 0))
-        d = ImageDraw.Draw(img)
-    else:
-        draw_eyes(d, spec.get("eyes", "open"), blink(t), bg)
+    tilt = spec.get("tilt", 0.0)
+    if tilt:
+        angle = tilt * math.sin(2 * math.pi * t)
+        face = face.rotate(angle, resample=Image.Resampling.BILINEAR,
+                           center=(s(120.0), s(110.0)), fillcolor=bg)
 
-    draw_mouth(d, spec.get("mouth", "none"))
+    img.paste(face, (0, 0))
+    d = ImageDraw.Draw(img)
 
     if spec.get("tears"):
         prop_tears(d, t, spec.get("big_tears", False))
@@ -504,7 +574,7 @@ def build_preview(keys, out_path: Path) -> None:
     rows = (len(keys) + cols - 1) // cols
     sheet = Image.new("RGB", (cols * cell, rows * cell), (18, 18, 20))
     for i, key in enumerate(keys):
-        img = render_frame(key, 0.45)
+        img = render_frame(key, 0.25)
         sheet.paste(img, ((i % cols) * cell, (i // cols) * cell))
     sheet.save(out_path)
 

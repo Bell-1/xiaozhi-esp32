@@ -111,6 +111,10 @@ void Application::Initialize() {
         }
     }
 
+    // Boot straight into the assistant face: assets are applied above, so the
+    // emoji can be shown before the network comes up.
+    display->SetEmotion("sleepy");
+
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
